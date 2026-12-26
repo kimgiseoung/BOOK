@@ -1,0 +1,406 @@
+import os
+import random
+import tkinter as tk
+from tkinter import messagebox
+
+try:
+    from PIL import Image, ImageTk
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
+
+# 로또번호 행운제조기 - 최근 1년 최빈출 번호 기반(18, 27, 38 고정 옵션 지원)
+HOT_FIXED = [18, 27, 38]
+
+# 화면 순서: 1) 자서전 -> 2) 소설 -> 3) 로또번호 행운제조기
+INTRO_IMAGES = [
+    ("자서전.PNG", "자서전 《흙에서 나고, 흙을 재며》"),
+    ("소설-1.PNG", "장편소설 《대체로 맑음, 간혹 안개》"),
+]
+
+# 헤더 우측 상단에 표시할 프로필 사진 파일명 (스크립트와 같은 폴더에 배치)
+HEADER_AVATAR_FILE = "KIMGI.jpg"
+
+AUTO_RESET_SECONDS = 5  # 로또 화면 진입 후 5, 4, 3, 2, 1 역카운트 뒤 처음부터 재실행
+
+
+def get_ball_color(n: int) -> str:
+    if n <= 10:
+        return "#fbc400"  # 노랑
+    elif n <= 20:
+        return "#2a7be4"  # 파랑
+    elif n <= 30:
+        return "#e84545"  # 빨강
+    elif n <= 40:
+        return "#8d96a0"  # 회색
+    else:
+        return "#1f9d55"  # 초록
+
+
+def generate_game(use_fixed: bool) -> list[int]:
+    if use_fixed:
+        pool = [n for n in range(1, 46) if n not in HOT_FIXED]
+        nums = HOT_FIXED + random.sample(pool, 3)
+    else:
+        nums = random.sample(range(1, 46), 6)
+    return sorted(nums)
+
+
+class LuckyGeneratorApp:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title("로또번호 행운제조기")
+        self.root.geometry("430x680")
+        self.root.configure(bg="#fffdf5")
+        self.root.resizable(False, False)
+
+        self.use_fixed = tk.BooleanVar(value=True)
+        self.last_results = []
+
+        self.current_photo = None
+        self.header_avatar_photo = None
+        self.reset_timer_id = None
+        self.remaining_seconds = AUTO_RESET_SECONDS
+
+        # 3단계 화면 프레임
+        self.auto_frame = tk.Frame(self.root, bg="#18120a")   # 1단계: 자서전 화면
+        self.novel_frame = tk.Frame(self.root, bg="#18120a")  # 2단계: 소설 화면
+        self.main_frame = tk.Frame(self.root, bg="#fffdf5")   # 3단계: 로또번호 행운제조기 화면
+
+        self._build_autobiography_ui()
+        self._build_novel_ui()
+        self._build_main_ui()
+
+        self.restart_from_beginning()
+
+    def _cancel_reset_timer(self):
+        if self.reset_timer_id is not None:
+            self.root.after_cancel(self.reset_timer_id)
+            self.reset_timer_id = None
+
+    def _load_image(self, filename: str, fallback_title: str, max_size=(370, 490)):
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        path = os.path.join(base_dir, filename)
+        if HAS_PIL and os.path.exists(path):
+            img = Image.open(path)
+            img.thumbnail(max_size, Image.Resampling.LANCZOS)
+            return ImageTk.PhotoImage(img), None
+        return None, f"{fallback_title}\n({filename} 파일을 같은 폴더에 두세요)"
+
+    def restart_from_beginning(self):
+        """프로그램을 처음 상태(옵션/결과 초기화 및 1단계 자서전 화면)로 재실행합니다."""
+        self._cancel_reset_timer()
+        self.use_fixed.set(True)
+        self.last_results = []
+        self.remaining_seconds = AUTO_RESET_SECONDS
+        self.show_autobiography()
+
+    # -----------------------------
+    # 1단계: 자서전 화면 (+ 하단 로또 클릭 버튼)
+    # -----------------------------
+    def _build_autobiography_ui(self):
+        tk.Label(
+            self.auto_frame,
+            text="1 / 2  ·  자서전 《흙에서 나고, 흙을 재며》",
+            font=("Malgun Gothic", 11, "bold"),
+            fg="#ffe794",
+            bg="#18120a",
+        ).pack(pady=(16, 8))
+
+        self.auto_img_lbl = tk.Label(
+            self.auto_frame,
+            bg="#18120a",
+            fg="#fff3c4",
+            font=("Malgun Gothic", 13, "bold"),
+            justify="center",
+        )
+        self.auto_img_lbl.pack(expand=True, padx=16)
+
+        tk.Button(
+            self.auto_frame,
+            text="🍀 로또 클릭",
+            command=self.show_novel,
+            font=("Malgun Gothic", 13, "bold"),
+            bg="#e9b533",
+            fg="#2b1a03",
+            activebackground="#d4a02c",
+            relief="raised",
+            bd=2,
+            pady=10,
+            cursor="hand2",
+        ).pack(fill="x", padx=28, pady=(8, 22))
+
+    def show_autobiography(self):
+        self._cancel_reset_timer()
+        self.novel_frame.pack_forget()
+        self.main_frame.pack_forget()
+        self.auto_frame.pack(fill="both", expand=True)
+
+        filename, title = INTRO_IMAGES[0]
+        photo, fallback_text = self._load_image(filename, title)
+        self.current_photo = photo
+        if photo is not None:
+            self.auto_img_lbl.config(image=photo, text="")
+        else:
+            self.auto_img_lbl.config(image="", text=fallback_text)
+
+    # -----------------------------
+    # 2단계: 소설 화면 (동일한 구성, 클릭 시 로또 실행)
+    # -----------------------------
+    def _build_novel_ui(self):
+        self.novel_frame.bind("<Button-1>", self.on_novel_click)
+
+        title_lbl = tk.Label(
+            self.novel_frame,
+            text="2 / 2  ·  장편소설 《대체로 맑음, 간혹 안개》",
+            font=("Malgun Gothic", 11, "bold"),
+            fg="#ffe794",
+            bg="#18120a",
+        )
+        title_lbl.pack(pady=(16, 8))
+        title_lbl.bind("<Button-1>", self.on_novel_click)
+
+        self.novel_img_lbl = tk.Label(
+            self.novel_frame,
+            bg="#18120a",
+            fg="#fff3c4",
+            font=("Malgun Gothic", 13, "bold"),
+            justify="center",
+            cursor="hand2",
+        )
+        self.novel_img_lbl.pack(expand=True, padx=16)
+        self.novel_img_lbl.bind("<Button-1>", self.on_novel_click)
+
+        btn = tk.Button(
+            self.novel_frame,
+            text="🍀 소설 화면 클릭 → 로또번호 행운제조기 실행",
+            command=self.open_lotto_program,
+            font=("Malgun Gothic", 12, "bold"),
+            bg="#e9b533",
+            fg="#2b1a03",
+            activebackground="#d4a02c",
+            relief="raised",
+            bd=2,
+            pady=10,
+            cursor="hand2",
+        )
+        btn.pack(fill="x", padx=28, pady=(8, 22))
+
+    def show_novel(self):
+        self._cancel_reset_timer()
+        self.auto_frame.pack_forget()
+        self.main_frame.pack_forget()
+        self.novel_frame.pack(fill="both", expand=True)
+
+        filename, title = INTRO_IMAGES[1]
+        photo, fallback_text = self._load_image(filename, title)
+        self.current_photo = photo
+        if photo is not None:
+            self.novel_img_lbl.config(image=photo, text="")
+        else:
+            self.novel_img_lbl.config(image="", text=fallback_text)
+
+    def on_novel_click(self, _event=None):
+        self.open_lotto_program()
+
+    # -----------------------------
+    # 3단계: 로또번호 행운제조기 (5, 4, 3, 2, 1 역카운트 후 처음부터 실행)
+    # -----------------------------
+    def _build_main_ui(self):
+        header = tk.Frame(self.main_frame, bg="#fffdf5", pady=10, padx=16)
+        header.pack(fill="x")
+
+        title_box = tk.Frame(header, bg="#fffdf5")
+        title_box.pack(side="left", fill="x", expand=True)
+
+        tk.Label(
+            title_box,
+            text="🍀 로또번호 행운제조기",
+            font=("Malgun Gothic", 18, "bold"),
+            fg="#8c5c12",
+            bg="#fffdf5",
+            anchor="w",
+        ).pack(anchor="w")
+
+        self.timer_lbl = tk.Label(
+            title_box,
+            text="5, 4, 3, 2, 1 → 5",
+            font=("Malgun Gothic", 10, "bold"),
+            fg="#8c6b29",
+            bg="#fffdf5",
+            anchor="w",
+        ).pack(anchor="w", pady=(2, 0))
+
+        # 우측 상단: KIMGI.jpg 사진 표시
+        avatar_frame = tk.Frame(header, bg="#e7c66b", bd=2, relief="solid")
+        avatar_frame.pack(side="right")
+
+        photo, _ = self._load_image(HEADER_AVATAR_FILE, "KIMGI", max_size=(64, 64))
+        self.header_avatar_photo = photo
+        if photo is not None:
+            tk.Label(avatar_frame, image=photo, bg="#fffdf5").pack()
+        else:
+            tk.Label(
+                avatar_frame,
+                text="KIMGI",
+                font=("Malgun Gothic", 9, "bold"),
+                fg="#5c3d08",
+                bg="#fbf3dc",
+                width=7,
+                height=3,
+            ).pack()
+
+        banner = tk.Frame(
+            self.main_frame,
+            bg="#7a551c",
+            bd=2,
+            relief="solid",
+            padx=14,
+            pady=10,
+        )
+        banner.pack(fill="x", padx=18, pady=(0, 10))
+
+        tk.Label(
+            banner,
+            text="★ ★ ★",
+            font=("Malgun Gothic", 10, "bold"),
+            fg="#fde047",
+            bg="#7a551c",
+        ).pack()
+        tk.Label(
+            banner,
+            text="공식 행운 모델",
+            font=("Malgun Gothic", 14, "bold"),
+            fg="#ffe794",
+            bg="#7a551c",
+        ).pack(pady=(2, 0))
+
+        opt_frame = tk.Frame(self.main_frame, bg="#fffdf5")
+        opt_frame.pack(fill="x", padx=20, pady=(0, 8))
+
+        tk.Checkbutton(
+            opt_frame,
+            text="고정수 포함 (18, 27, 38)",
+            variable=self.use_fixed,
+            font=("Malgun Gothic", 10, "bold"),
+            fg="#4a3208",
+            bg="#fffdf5",
+            activebackground="#fffdf5",
+            selectcolor="#fff6c9",
+        ).pack(side="left")
+
+        self.result_frame = tk.Frame(
+            self.main_frame,
+            bg="#fbf3dc",
+            bd=1,
+            relief="solid",
+            padx=12,
+            pady=10,
+        )
+        self.result_frame.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+
+        btn_frame = tk.Frame(self.main_frame, bg="#fffdf5", pady=4)
+        btn_frame.pack(fill="x", padx=18, pady=(0, 14))
+
+        tk.Button(
+            btn_frame,
+            text="행운 번호 5게임 추첨",
+            command=self.run_generate,
+            font=("Malgun Gothic", 12, "bold"),
+            bg="#e9b533",
+            fg="#2b1a03",
+            activebackground="#d4a02c",
+            relief="raised",
+            bd=2,
+            pady=8,
+        ).pack(fill="x", pady=(0, 6))
+
+        tk.Button(
+            btn_frame,
+            text="번호 복사하기 (카톡 공유용)",
+            command=self.copy_results,
+            font=("Malgun Gothic", 10, "bold"),
+            bg="#f7e5b2",
+            fg="#3b290b",
+            relief="groove",
+            bd=1,
+            pady=6,
+        ).pack(fill="x")
+
+    def open_lotto_program(self):
+        self._cancel_reset_timer()
+        self.auto_frame.pack_forget()
+        self.novel_frame.pack_forget()
+        self.main_frame.pack(fill="both", expand=True)
+        self.run_generate()
+        self._start_auto_reset_countdown()
+
+    def _format_countdown_text(self, current: int) -> str:
+        # 역카운트 표시 예: 5, 4, 3, 2, 1 → 5 (남은 숫자부터 1까지 역순 나열)
+        seq = ", ".join(str(i) for i in range(current, 0, -1))
+        return f"역카운트: {seq}  (처음으로 재시작)"
+
+    def _start_auto_reset_countdown(self):
+        self.remaining_seconds = AUTO_RESET_SECONDS
+        self._tick_reset_timer()
+
+    def _tick_reset_timer(self):
+        if self.remaining_seconds <= 0:
+            self.restart_from_beginning()
+            return
+        self.timer_lbl.config(text=self._format_countdown_text(self.remaining_seconds))
+        self.remaining_seconds -= 1
+        self.reset_timer_id = self.root.after(1000, self._tick_reset_timer)
+
+    def run_generate(self):
+        for widget in self.result_frame.winfo_children():
+            widget.destroy()
+
+        self.last_results = [generate_game(self.use_fixed.get()) for _ in range(5)]
+        labels = ["A", "B", "C", "D", "E"]
+
+        for label, nums in zip(labels, self.last_results):
+            row = tk.Frame(self.result_frame, bg="#fffef9", pady=7, padx=8, bd=1, relief="ridge")
+            row.pack(fill="x", pady=4)
+
+            tk.Label(
+                row,
+                text=f"{label}게임",
+                font=("Malgun Gothic", 10, "bold"),
+                fg="#5c3d08",
+                bg="#fffef9",
+                width=6,
+                anchor="w",
+            ).pack(side="left")
+
+            balls = tk.Frame(row, bg="#fffef9")
+            balls.pack(side="left", expand=True)
+
+            for n in nums:
+                color = get_ball_color(n)
+                fg_color = "#1f2937" if n <= 10 else "#ffffff"
+                canvas = tk.Canvas(
+                    balls, width=38, height=38, bg="#fffef9", highlightthickness=0
+                )
+                canvas.pack(side="left", padx=4)
+                canvas.create_oval(2, 2, 36, 36, fill=color, outline="#b88416", width=1)
+                canvas.create_text(
+                    19, 19, text=str(n), fill=fg_color, font=("Malgun Gothic", 11, "bold")
+                )
+
+    def copy_results(self):
+        if not self.last_results:
+            return
+        lines = ["🍀 로또번호 행운제조기 추첨 번호"]
+        for label, nums in zip(["A", "B", "C", "D", "E"], self.last_results):
+            lines.append(f"{label}게임: " + ", ".join(f"{n:02d}" for n in nums))
+        text = "\n".join(lines)
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        messagebox.showinfo("복사 완료", "추첨 번호가 클립보드에 복사되었습니다.\n카카오톡에 붙여넣기 하세요!")
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = LuckyGeneratorApp(root)
+    root.mainloop()
